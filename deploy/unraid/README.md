@@ -70,3 +70,15 @@ This builds and tests a candidate without touching the active container or
 its appdata. A local candidate is not a GHCR release. Do not switch the
 existing template until the checks pass and the source changes are reviewed.
 The hosted release workflow still requires its own successful browser test.
+
+## Candidate image from GHCR
+
+Pushes to the maintenance branch `fix/unraid-hardened-deploy` may publish
+`ghcr.io/tikkr-dev/chatgpt:unraid-candidate-<full-commit-sha>` after the image
+build and offline resource tests pass, but before the hosted Firefox check.
+This is explicitly an unvalidated browser-runtime candidate, not a stable
+release. Pull the exact commit tag onto Now and test it separately with the
+normal non-root user, without production appdata or account credentials.
+Use `deploy/unraid/smoke-firefox.py` from the same commit. The existing stable
+`unraid` tag is still gated on all CI checks on main. No automatic deployment
+or replacement of the existing Unraid template is performed.
