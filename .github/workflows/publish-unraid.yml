@@ -29,33 +29,12 @@ jobs:
           docker run --rm --network none \
             -v "$PWD/tests/test_local_resources.py:/tmp/test_local_resources.py:ro" \
             --entrypoint python chatgptweb-ci /tmp/test_local_resources.py
-      - name: Test headless Firefox with Unraid-compatible runtime
+      - name: Test headless Firefox with isolated writable home
         run: |
-          docker run --rm -i --init --network host --shm-size=256m --entrypoint python chatgptweb-ci - <<'PY'
-          import asyncio
-          import os
-          from playwright_firefox.async_api import async_playwright
-
-          async def check():
-              assert os.getuid() != 0
-              async with async_playwright() as playwright:
-                  browser = await playwright.firefox.launch(
-                      headless=True,
-                      timeout=60000,
-                      firefox_user_prefs={
-                          'dom.storageManager.prompt.testing': True,
-                          'dom.storageManager.prompt.testing.allow': True,
-                      },
-                  )
-                  try:
-                      page = await browser.new_page()
-                      await page.set_content("<title>Unraid smoke test</title>")
-                      assert await page.title() == "Unraid smoke test"
-                  finally:
-                      await browser.close()
-
-          asyncio.run(check())
-          PY
+          docker run --rm --init --network none --shm-size=256m \
+            -e DEBUG=pw:browser \
+            -v "$PWD/deploy/unraid/smoke-firefox.py:/tmp/smoke-firefox.py:ro" \
+            --entrypoint python chatgptweb-ci /tmp/smoke-firefox.py
       - name: Publish tested image
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
