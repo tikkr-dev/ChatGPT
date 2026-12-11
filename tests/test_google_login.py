@@ -130,8 +130,10 @@ class _ChatLoginPage:
         self.role = _Locator(1)
         self.text = _Locator(1)
 
-    def locator(self, _selector):
-        return self.test_id
+    def locator(self, selector):
+        if selector == "button[data-testid='login-button']:visible":
+            return self.test_id
+        return _Locator(0)
 
     def get_by_role(self, _role, **_kwargs):
         return self.role
@@ -171,6 +173,48 @@ class _ForceClickLoginPage(_ChatLoginPage):
         self.test_id = _ForceClickLocator()
         self.role = _Locator(0)
         self.text = _Locator(0)
+
+
+class _MobileLoginDialog(_Locator):
+    def __init__(self, *, email_ready=False, login_button=False):
+        super().__init__(1)
+        self.email = _Locator(int(email_ready))
+        self.entry = _Locator(int(login_button))
+
+    def locator(self, selector):
+        if selector == "input[type='email']:visible":
+            return self.email
+        return _Locator(0)
+
+    def get_by_role(self, role, **kwargs):
+        if role == "button" and kwargs.get("name") == "Log in":
+            return _ChoiceCollection([self.entry] if self.entry._count else [])
+        return _ChoiceCollection([])
+
+
+class _MobileLoginPage(_ChatLoginPage):
+    def __init__(self, dialog):
+        super().__init__()
+        self.dialog = dialog
+
+    def locator(self, selector):
+        if selector == "dialog#mobile-auth-dialog[open]:visible":
+            return self.dialog
+        return super().locator(selector)
+
+
+class _DialogOpeningLocator(_Locator):
+    def __init__(self, page):
+        super().__init__(1)
+        self.page = page
+        self.force_attempted = False
+
+    async def click(self, **kwargs):
+        if kwargs.get("force"):
+            self.force_attempted = True
+            return
+        self.page.dialog = _MobileLoginDialog(email_ready=True)
+        raise RuntimeError("dialog intercepts pointer events")
 
 
 class _LoginDetailsPage:
@@ -614,13 +658,44 @@ class GoogleLoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(page.role.clicked)
         self.assertFalse(page.text.clicked)
 
-    async def test_chatgpt_homepage_login_entry_force_clicks_after_stability_timeout(self):
+    async def test_chatgpt_homepage_login_entry_does_not_force_click_after_timeout(self):
         page = _ForceClickLoginPage()
         auth = AsyncAuth0("account@example.com", "password", page, _Logger(), browser_contexts=None)
         auth.login_page = page
 
+        self.assertFalse(await auth._click_chatgpt_login_entry())
+        self.assertFalse(page.test_id.force_attempted)
+
+    async def test_open_mobile_login_dialog_does_not_click_background(self):
+        dialog = _MobileLoginDialog(email_ready=True, login_button=True)
+        page = _MobileLoginPage(dialog)
+        auth = AsyncAuth0("account@example.com", "password", page, _Logger(), browser_contexts=None)
+        auth.login_page = page
+
         self.assertTrue(await auth._click_chatgpt_login_entry())
-        self.assertTrue(page.test_id.force_attempted)
+        self.assertFalse(dialog.entry.clicked)
+        self.assertFalse(page.role.clicked)
+        self.assertFalse(page.text.clicked)
+
+    async def test_mobile_dialog_can_use_its_own_login_entry(self):
+        dialog = _MobileLoginDialog(login_button=True)
+        page = _MobileLoginPage(dialog)
+        auth = AsyncAuth0("account@example.com", "password", page, _Logger(), browser_contexts=None)
+        auth.login_page = page
+
+        self.assertTrue(await auth._click_chatgpt_login_entry())
+        self.assertTrue(dialog.entry.clicked)
+        self.assertFalse(page.role.clicked)
+
+    async def test_mobile_dialog_opening_during_click_is_rechecked(self):
+        page = _MobileLoginPage(_Locator(0))
+        page.test_id = _DialogOpeningLocator(page)
+        auth = AsyncAuth0("account@example.com", "password", page, _Logger(), browser_contexts=None)
+        auth.login_page = page
+
+        self.assertTrue(await auth._click_chatgpt_login_entry())
+        self.assertFalse(page.test_id.force_attempted)
+        self.assertFalse(page.role.clicked)
 
     async def test_chatgpt_drawer_placeholder_email_is_a_ready_login_surface(self):
         page = _VisibleEmailOnlyPage()
