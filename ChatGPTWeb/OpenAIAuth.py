@@ -58,6 +58,7 @@ class AsyncAuth0:
         self.prefer_openai_otp = prefer_openai_otp
         self.force_fresh_login = force_fresh_login
         self._openai_provider_recovery_attempted = False
+        self._openai_account_chooser_attempted = False
 
         self.access_token = None
         self.last_error_details = ""
@@ -117,6 +118,41 @@ class AsyncAuth0:
             "login.microsoftonline.com",
         }
 
+    async def _visible_account_chooser_entry(self):
+        """Find the explicit native account chooser without assuming a session."""
+        if self.mode != "openai" or not self.is_chat_app_url(getattr(self.login_page, "url", "")):
+            return None
+        heading = self.login_page.get_by_text("Choose an account to continue.", exact=True)
+        if await heading.count() == 0:
+            return None
+        try:
+            await heading.first.wait_for(state="visible", timeout=500)
+        except Exception:
+            return None
+        entries = self.login_page.get_by_text("Log in to another account", exact=True)
+        for index in range(await entries.count()):
+            nth = getattr(entries, "nth", None)
+            entry = nth(index) if callable(nth) else entries.first
+            try:
+                await entry.wait_for(state="visible", timeout=500)
+                return entry
+            except Exception:
+                continue
+        return None
+
+    async def _open_account_chooser_email(self, entry) -> bool:
+        """Enter normal email authentication at most once per auth flow."""
+        if self._openai_account_chooser_attempted:
+            return False
+        self._openai_account_chooser_attempted = True
+        try:
+            await entry.click(timeout=3000)
+        except Exception as error:
+            self.logger.debug(f"{self.email_address} account chooser entry not clickable: {type(error).__name__}")
+            return False
+        self.logger.debug(f"{self.email_address} account chooser handled; waiting for native email login")
+        return True
+
     async def wait_for_login_surface(self, timeout: int = 10000) -> bool:
         """Wait for a usable login control, not merely an early auth URL.
 
@@ -135,6 +171,12 @@ class AsyncAuth0:
         )
         while asyncio.get_running_loop().time() < deadline:
             try:
+                chooser_entry = await self._visible_account_chooser_entry()
+                if chooser_entry is not None:
+                    if not self._openai_account_chooser_attempted:
+                        await self._open_account_chooser_email(chooser_entry)
+                    await asyncio.sleep(0.25)
+                    continue
                 for selector in selectors:
                     if await self.login_page.locator(selector).count() > 0:
                         return True
@@ -752,6 +794,12 @@ class AsyncAuth0:
                 return
         if state == "authenticated":
             return
+        if state == "account_chooser":
+            entry = await self._visible_account_chooser_entry()
+            if entry is not None and await self._open_account_chooser_email(entry):
+                if await self.wait_for_login_surface(timeout=30000):
+                    return await self.openai_code_password_login(prefer_password=prefer_password)
+            raise Error("OpenAI login error", 1, "OpenAI account chooser requires interactive login; no session established")
         if (
             self.mode == "openai"
             and state in {"guest", "unknown"}
@@ -1028,6 +1076,8 @@ class AsyncAuth0:
                 # skipped the OTP/password step altogether.  Only a concrete
                 # account control may complete the OpenAI login state here.
                 if self.is_chat_app_url(url):
+                    if await self._visible_account_chooser_entry() is not None:
+                        return "account_chooser"
                     authenticated_controls = (
                         "img[alt='User']",
                         "img[alt='Profile image']",
