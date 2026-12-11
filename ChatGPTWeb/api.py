@@ -606,74 +606,11 @@ async def new_script_page(session: Session) -> AsyncIterator[Page]:
     async with md_page:
         yield md_page
     
-async def markdown2image(md: str,session: Session) -> bytes:
-
-    async with new_script_page(session) as page:
-        await page.goto("https://markdown.lovejade.cn/", wait_until="networkidle")
-        # editor = page.locator("pre[class='vditor-sv vditor-reset']")
-        await asyncio.sleep(1)
-
-        # await page.screenshot(path="1.png")
-        # if await editor.count() > 0:
-        # await editor.fill(md)
-        # await page.evaluate(f"""localStorage.setItem('vditorvditor', {repr(md)});""")
-        info = await page.evaluate(
-            """
-            (md) => {
-                const activeDoc = localStorage.getItem('arya_active_doc');
-                if (!activeDoc) {
-                    throw new Error('localStorage not have arya_active_doc');
-                }
-
-                const newKey = `arya_doc_${activeDoc}`;
-                localStorage.setItem(newKey, md);
-
-                return { activeDoc, newKey };
-            }
-            """,
-            md
-        )
-        await page.goto("https://markdown.lovejade.cn/export/png",wait_until="networkidle")
-        await asyncio.sleep(2)
-        scr = page.locator("div[class='vditor-reset']")
-        # await page.screenshot(path="2.png")
-#         export_button = page.locator("button[class='el-button el-button--primary is-round']")
-#         hook_download = """
-# (function() {
-#     var oldClick = HTMLAnchorElement.prototype.click;
-#     HTMLAnchorElement.prototype.click = function() {
-#         if (this.href && this.href.startsWith('data:image/png;base64,')) {
-#             window.dd = this.href;
-#             return;
-#         }
-#         return oldClick.apply(this, arguments);
-#     };
-# })();
-# """     
-#         # run_download = "() =>  document.querySelector('.export-page').__vue__.exportAndDownloadImg(document.querySelectorAll('.vditor-preview')[1])"
-#         get_base64 = "window.dd"
-        header_locator = page.locator("header[class='header-wrapper']")
-        await header_locator.wait_for(state="attached", timeout=5000)
-        await page.evaluate("""
-                    () => {
-                        const el = document.querySelector('.header-wrapper');
-                        if (el) el.remove();
-                    }
-                """)
-        # if await export_button.count() > 0:
-        #     await page.evaluate(hook_download)
-        #     await page.evaluate(run_download)
-        #     await export_button.click()
-        #     res = await page.evaluate(get_base64)
-            # return base64.b64decode(res.replace("data:image/png;base64,",""))
-            # print(res)
-        return await scr.screenshot(
-        # full_page=True,
-        type="png",
-        )
-
-
-    
+async def markdown2image(md: str, session: Session) -> bytes:
+    """Disable the legacy third-party Markdown export to avoid disclosing chats."""
+    raise NotImplementedError(
+        "Legacy external Markdown-to-image conversion is disabled for privacy."
+    )
 
 
 async def get_wss(page: Page, header: dict,msg_data: MsgData,httpx_status: bool,logger,httpx_proxy: Optional[str] = None):
