@@ -59,6 +59,7 @@ class AsyncAuth0:
         self.force_fresh_login = force_fresh_login
         self._openai_provider_recovery_attempted = False
         self._openai_account_chooser_attempted = False
+        self._next_session_probe_at = 0.0
 
         self.access_token = None
         self.last_error_details = ""
@@ -375,16 +376,41 @@ class AsyncAuth0:
 
     async def _current_page_session_access_token(self) -> str | None:
         """Read the same-origin ChatGPT session without navigating the page."""
-        token = await self.login_page.evaluate(
+        if not self.is_chat_app_url(getattr(self.login_page, "url", "")):
+            return None
+        result = await self.login_page.evaluate(
             """async () => {
                 const response = await fetch('/api/auth/session', {credentials: 'include'});
-                if (!response.ok) return {};
-                return await response.json();
+                if (!response.ok) return {status: response.status};
+                return {status: response.status, session: await response.json()};
             }"""
         )
-        if isinstance(token, dict) and isinstance(token.get("accessToken"), str):
-            return token["accessToken"]
+        if not isinstance(result, dict):
+            return None
+        if result.get("status") == 429:
+            raise Error("OpenAI login error", 429, "OpenAI session request returned HTTP 429: too many requests")
+        if result.get("status") == 403:
+            raise Error("OpenAI login error", 403, "OpenAI login risk blocked: session request returned HTTP 403")
+        session = result.get("session")
+        if isinstance(session, dict) and isinstance(session.get("accessToken"), str):
+            return session["accessToken"] or None
         return None
+
+    async def _probe_login_session(self) -> str | None:
+        """Use the existing session check sparingly while the login UI settles."""
+        if not self.is_chat_app_url(getattr(self.login_page, "url", "")):
+            return None
+        now = asyncio.get_running_loop().time()
+        if now < self._next_session_probe_at:
+            return None
+        self._next_session_probe_at = now + 3
+        try:
+            return await asyncio.wait_for(self._current_page_session_access_token(), timeout=5)
+        except Error:
+            raise
+        except Exception as error:
+            self.logger.debug(f"{self.email_address} session probe pending: {type(error).__name__}")
+            return None
 
     async def _clear_chatgpt_login_cookies(self) -> None:
         """Drop rejected app and provider sessions while preserving device state."""
@@ -782,6 +808,7 @@ class AsyncAuth0:
                 prefer_password=False,
             )
             if state == "unknown":
+                await self._raise_on_login_signal()
                 details = await self.get_login_error_details()
                 self.logger.warning(
                     f"{self.email_address} password submission did not transition; "
@@ -800,9 +827,10 @@ class AsyncAuth0:
                 if await self.wait_for_login_surface(timeout=30000):
                     return await self.openai_code_password_login(prefer_password=prefer_password)
             raise Error("OpenAI login error", 1, "OpenAI account chooser requires interactive login; no session established")
+        await self._raise_on_login_signal()
         if (
             self.mode == "openai"
-            and state in {"guest", "unknown"}
+            and state == "guest"
             and not self._openai_provider_recovery_attempted
         ):
             self._openai_provider_recovery_attempted = True
@@ -1070,22 +1098,13 @@ class AsyncAuth0:
                     if "/log-in" in urllib.parse.urlsplit(url).path:
                         await asyncio.sleep(0.25)
                         continue
-                # Clicking Continue from ChatGPT's homepage drawer does not
-                # immediately replace the top-level URL.  The old condition
-                # treated that still-signed-out homepage as authenticated and
-                # skipped the OTP/password step altogether.  Only a concrete
-                # account control may complete the OpenAI login state here.
+                # A homepage redirect or profile button alone is not authentication.
                 if self.is_chat_app_url(url):
+                    if await self._probe_login_session():
+                        self.logger.debug(f"{self.email_address} ChatGPT session verified after login")
+                        return "authenticated"
                     if await self._visible_account_chooser_entry() is not None:
                         return "account_chooser"
-                    authenticated_controls = (
-                        "img[alt='User']",
-                        "img[alt='Profile image']",
-                        "button[data-testid='account-menu-button']",
-                    )
-                    for selector in authenticated_controls:
-                        if await self.login_page.locator(selector).count() > 0:
-                            return "authenticated"
                     await asyncio.sleep(0.25)
                     continue
                 if not self.is_login_surface_url(url):
@@ -1225,20 +1244,8 @@ class AsyncAuth0:
             if self.is_microsoft_identity_url(url):
                 return "microsoft"
             if self.is_chat_app_url(url):
-                try:
-                    if await self._current_page_session_access_token():
-                        return "authenticated"
-                except Exception as error:
-                    self.logger.debug(
-                        f"{self.email_address} waiting for verified ChatGPT session: {error}"
-                    )
-                for selector in (
-                    "img[alt='User']",
-                    "img[alt='Profile image']",
-                    "button[data-testid='account-menu-button']",
-                ):
-                    if await self.login_page.locator(selector).count() > 0:
-                        return "authenticated"
+                if await self._probe_login_session():
+                    return "authenticated"
             await asyncio.sleep(0.25)
 
         details = await self.get_login_error_details()
@@ -1537,6 +1544,9 @@ class AsyncAuth0:
                         self.logger.debug(f"{self.email_address} will re waitfor chatgpt homepage ")
                         await self.goto_chatgpt_home()
                     self.logger.debug(f"{self.email_address} will check login status")
+                    access_token = await self._current_page_session_access_token()
+                    if access_token:
+                        return access_token
                     nologin_home_locator = self.login_page.locator('//html/body/div[1]/div[1]/div[1]/div/div/div/div/nav/div[2]/div[2]/button[2]')
                     auth_login = self.login_page.locator('//html/body/div[1]/div[1]/div[2]/div[1]/div/div/button[1]')
                     if await nologin_home_locator.count() > 0:
@@ -1551,8 +1561,10 @@ class AsyncAuth0:
                         self.logger.debug(f"{self.email_address} login get access_token ")
                         return access_token
                     self.logger.debug(f"{self.email_address} login not get access_token,will check again ")
+                except Error:
+                    raise
                 except Exception as e:
-                    self.logger.warning(e)
+                    self.logger.warning(type(e).__name__)
                     await self.goto_chatgpt_home()
 
         blocked_message = await self._openai_account_block_message()
@@ -1567,41 +1579,74 @@ class AsyncAuth0:
         if access_token:
             self.logger.debug(f"{self.email_address} read access token through the in-page session fetch")
             return access_token
-        if self.mode == "openai" and not self._openai_provider_recovery_attempted:
-            self._openai_provider_recovery_attempted = True
-            self.logger.warning(
-                f"{self.email_address} OpenAI callback completed without a usable ChatGPT session; "
-                "clearing the rejected provider session and retrying once"
-            )
-            await self._clear_chatgpt_login_cookies()
-            return await self.normal_begin(logger, retry=0)
+        await self._raise_on_login_signal()
+        # A missing or delayed session is not proof of rejected cookies.
+        # Preserve browser state and let the existing recovery policy decide.
         self.logger.warning(f"{self.email_address} login completed without a usable browser session token")
         return None
 
-    async def _openai_account_block_message(self) -> str:
-        """Capture a terminal ChatGPT account page before the session API replaces it."""
+    async def _login_surface_text(self) -> str:
+        """Read only login-related UI on ChatGPT, not the conversation sidebar."""
         try:
-            text = await self.login_page.evaluate("() => document.body ? document.body.innerText : ''")
+            if self.is_chat_app_url(getattr(self.login_page, "url", "")):
+                return await self.login_page.evaluate(
+                    """() => Array.from(document.querySelectorAll(
+                        '[role="alert"], [aria-live="assertive"], dialog[open], [role="dialog"], h1, h2'
+                    )).filter(e => e.getClientRects().length && !e.closest('nav, aside, [role="navigation"]'))
+                      .map(e => e.innerText || '').join('\\n')"""
+                )
+            return await self.login_page.evaluate("() => document.body ? document.body.innerText : ''")
         except Exception:
             return ""
-        normalized = " ".join(text.lower().split())
-        markers = (
-            "your account has been deactivated",
-            "your account was deactivated",
-            "account has been deleted or deactivated",
-            "account was deleted or deactivated",
-            "you do not have an account because it has been deleted or deactivated",
-            "your account has been suspended",
-            "your account was suspended",
-            "account has been disabled",
-            "account is disabled",
-            "violation of our terms",
-            "violated our terms",
+
+    async def _login_signal(self) -> str:
+        """Return a fixed diagnostic, never arbitrary page text."""
+        normalized = " ".join((await self._login_surface_text()).lower().split())
+        groups = (
+            ("OpenAI account blocked", (
+                "your account has been deactivated", "your account was deactivated",
+                "account has been deleted or deactivated", "account was deleted or deactivated",
+                "your account has been suspended", "your account was suspended",
+                "your account has been disabled", "account is disabled", "account has been locked",
+                "account is locked", "temporarily suspended", "account banned",
+                "account has been deleted", "account was deleted", "violation of our terms",
+                "violated our terms", "microsoft services agreement", "account.live.com/abuse",
+            )),
+            ("too many requests", (
+                "too many requests", "too many attempts", "rate limit exceeded",
+                "rate limit reached", "try again later", "temporarily unavailable",
+            )),
+            ("OpenAI login risk blocked", (
+                "unusual activity", "suspicious activity", "this browser or app may not be secure",
+                "browser may not be secure", "verify you are human", "captcha", "turnstile",
+            )),
+            ("incorrect password", (
+                "incorrect password", "password is incorrect", "wrong password",
+                "invalid username or password", "enter a valid password",
+                "couldn't find an account", "could not find an account",
+            )),
+            ("verification challenge", (
+                "verify your email", "verify it's you", "verify it is you",
+                "email verification code", "check your inbox", "security code",
+                "help us protect your account", "approve sign in request",
+                "check your phone", "two-step verification", "change your password",
+            )),
         )
-        if any(marker in normalized for marker in markers):
-            return f"OpenAI account blocked: {text[:1000]}"
+        for signal, markers in groups:
+            if any(marker in normalized for marker in markers):
+                return signal
         return ""
-    
+
+    async def _raise_on_login_signal(self) -> None:
+        signal = await self._login_signal()
+        if signal:
+            raise Error("OpenAI login error", 1, signal)
+
+    async def _openai_account_block_message(self) -> str:
+        signal = await self._login_signal()
+        if signal in {"OpenAI account blocked", "too many requests", "OpenAI login risk blocked"}:
+            return signal
+        return ""
 
     async def save_screen(self,path: str,page: Page):
         screen_path = Path("screen")
@@ -1621,15 +1666,10 @@ class AsyncAuth0:
                 file.unlink()
 
     async def get_login_error_details(self) -> str:
-        try:
-            text = await self.login_page.evaluate(
-                "() => document.body ? document.body.innerText : ''"
-            )
-        except Exception as e:
-            text = f"failed to read login page text: {e}"
         parsed = urllib.parse.urlsplit(self.login_page.url)
         safe_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
-        return f"url={safe_url}\n{text[:3000]}"
+        signal = await self._login_signal()
+        return f"url={safe_url}\n{signal or 'No recognized login error'}"
 
     def append_login_error_details(self, page_details: str):
         if self.last_error_details:
