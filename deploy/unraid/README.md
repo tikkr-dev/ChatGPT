@@ -36,5 +36,7 @@ network access controls and do not expose the administrator interface or
 HTTP API to the public Internet. Existing environment variables take
 precedence over core.env; avoid conflicting template values.
 
-The workflow's smoke test runs without a network or real credentials.
-It cannot certify upstream login or model availability.
+The resource tests run without network access. The browser smoke test uses
+host networking, init and 256 MiB shared memory to match the Unraid runtime
+more closely. It loads only synthetic local content and has no real account
+credentials. Neither test certifies upstream login or model availability.
