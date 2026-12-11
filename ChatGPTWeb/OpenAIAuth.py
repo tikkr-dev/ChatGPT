@@ -390,7 +390,7 @@ class AsyncAuth0:
         if result.get("status") == 429:
             raise Error("OpenAI login error", 429, "OpenAI session request returned HTTP 429: too many requests")
         if result.get("status") == 403:
-            raise Error("OpenAI login error", 403, "OpenAI session request returned HTTP 403: access blocked")
+            raise Error("OpenAI login error", 403, "OpenAI login risk blocked: session request returned HTTP 403")
         session = result.get("session")
         if isinstance(session, dict) and isinstance(session.get("accessToken"), str):
             return session["accessToken"] or None
