@@ -1,0 +1,65 @@
+name: Publish Unraid image
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unraid-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Unraid image
+        run: docker build --pull --file deploy/unraid/Dockerfile --tag chatgptweb-ci .
+      - name: Test packaged local resources without network
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/tests/test_local_resources.py:/tmp/test_local_resources.py:ro" \
+            --entrypoint python chatgptweb-ci /tmp/test_local_resources.py
+      - name: Test headless Firefox without account or network
+        run: |
+          docker run --rm -i --network none --entrypoint python chatgptweb-ci - <<'PY'
+          import asyncio
+          import os
+          from playwright_firefox.async_api import async_playwright
+
+          async def check():
+              assert os.getuid() != 0
+              async with async_playwright() as playwright:
+                  browser = await playwright.firefox.launch(headless=True)
+                  try:
+                      page = await browser.new_page()
+                      await page.set_content("<title>Unraid smoke test</title>")
+                      assert await page.title() == "Unraid smoke test"
+                  finally:
+                      await browser.close()
+
+          asyncio.run(check())
+          PY
+      - name: Publish tested image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -eu
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker tag chatgptweb-ci "$IMAGE:sha-$GITHUB_SHA"
+          docker tag chatgptweb-ci "$IMAGE:unraid"
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          docker push "$IMAGE:unraid"
