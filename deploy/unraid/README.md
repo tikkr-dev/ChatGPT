@@ -36,7 +36,37 @@ network access controls and do not expose the administrator interface or
 HTTP API to the public Internet. Existing environment variables take
 precedence over core.env; avoid conflicting template values.
 
-The resource tests run without network access. The browser smoke test uses
-host networking, init and 256 MiB shared memory to match the Unraid runtime
-more closely. It loads only synthetic local content and has no real account
+The resource and browser smoke tests run without network access. The browser
+check uses a temporary writable HOME and XDG_RUNTIME_DIR, init, and 256 MiB
+shared memory. It loads only synthetic local content and has no account
 credentials. Neither test certifies upstream login or model availability.
+
+## Local fallback when hosted CI cannot launch Firefox
+
+On the existing Unraid host, use an already installed and trusted
+`chatgptweb:unraid-hardened-v1` as the base. This preserves its browser,
+dependencies, entrypoint and default runtime user. Only the four checked-in
+resource files are overlaid. Review the source differences against the
+installed version first; do not overlay an unrelated version.
+
+Run from the reviewed checkout root:
+
+```sh
+docker image inspect chatgptweb:unraid-hardened-v1 >/dev/null &&
+docker build --pull=false --network none \
+  -f deploy/unraid/Dockerfile.existing-runtime \
+  -t chatgptweb:unraid-candidate . &&
+docker run --rm --init --network none --shm-size=256m \
+  --user 99:100 \
+  -v "$PWD/tests/test_local_resources.py:/tmp/test_local_resources.py:ro" \
+  --entrypoint python chatgptweb:unraid-candidate /tmp/test_local_resources.py &&
+docker run --rm --init --network none --shm-size=256m \
+  --user 99:100 \
+  -v "$PWD/deploy/unraid/smoke-firefox.py:/tmp/smoke-firefox.py:ro" \
+  --entrypoint python chatgptweb:unraid-candidate /tmp/smoke-firefox.py
+```
+
+This builds and tests a candidate without touching the active container or
+its appdata. A local candidate is not a GHCR release. Do not switch the
+existing template until the checks pass and the source changes are reviewed.
+The hosted release workflow still requires its own successful browser test.
