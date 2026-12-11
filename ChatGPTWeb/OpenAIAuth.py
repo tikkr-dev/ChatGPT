@@ -384,8 +384,40 @@ class AsyncAuth0:
             "ChatGPT/OpenAI login cookies before a fresh login"
         )
 
+    async def _use_open_mobile_login_dialog(self) -> bool:
+        """Use an already-open native login dialog, never its background CTA.
+
+        True means only that the login entry is open. The caller must still
+        wait for the real email form and complete the usual authentication.
+        """
+        dialog = self.login_page.locator("dialog#mobile-auth-dialog[open]:visible").first
+        if await dialog.count() == 0:
+            return False
+        self.logger.debug(f"{self.email_address} native ChatGPT login dialog already open")
+        for selector in (
+            "input#email:visible",
+            "input[name='email']:visible",
+            "input[autocomplete='username']:visible",
+            "input[type='email']:visible",
+            "input[placeholder='Email address']:visible",
+        ):
+            if await dialog.locator(selector).count() > 0:
+                return True
+        entry = dialog.get_by_role("button", name="Log in", exact=True)
+        for index in range(await entry.count()):
+            candidate = entry.nth(index)
+            try:
+                await candidate.wait_for(state="visible", timeout=1000)
+                await candidate.click(timeout=3000)
+                break
+            except Exception as error:
+                self.logger.debug(f"{self.email_address} native dialog login entry not ready: {type(error).__name__}")
+        return True
+
     async def _click_chatgpt_login_entry(self) -> bool:
-        """Enter the auth flow from the current signed-out ChatGPT homepage."""
+        """Enter the native auth flow without clicking through an open dialog."""
+        if await self._use_open_mobile_login_dialog():
+            return True
         if self.mode != "google":
             await self._dismiss_google_one_tap()
         candidates = (
@@ -398,6 +430,8 @@ class AsyncAuth0:
             if count == 0:
                 continue
             for index in range(count):
+                if await self._use_open_mobile_login_dialog():
+                    return True
                 nth = getattr(button, "nth", None)
                 candidate = nth(index) if callable(nth) else button.first
                 try:
@@ -409,13 +443,11 @@ class AsyncAuth0:
                     self.logger.debug(f"{self.email_address} entered auth flow from ChatGPT homepage")
                     return True
                 except Exception as error:
-                    self.logger.debug(f"{self.email_address} ChatGPT login entry was not normally clickable: {error}")
-                    try:
-                        await candidate.click(timeout=5000, force=True)
-                        self.logger.debug(f"{self.email_address} forced visible ChatGPT homepage login entry click")
+                    self.logger.debug(f"{self.email_address} ChatGPT login entry was not normally clickable: {type(error).__name__}")
+                    # A dialog can open during the normal click. Recheck
+                    # before considering another entry; never force a click.
+                    if await self._use_open_mobile_login_dialog():
                         return True
-                    except Exception as force_error:
-                        self.logger.debug(f"{self.email_address} ChatGPT login entry was not clickable: {force_error}")
         return False
 
     async def _dismiss_google_one_tap(self) -> bool:
