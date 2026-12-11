@@ -1,0 +1,9 @@
+# Local migration only: keep the already installed browser and dependencies.
+ARG BASE_IMAGE=chatgptweb:unraid-hardened-v1
+FROM ${BASE_IMAGE}
+
+# Copy only reviewed security changes. No new dependencies or network downloads.
+COPY ChatGPTWeb/load.py /usr/local/lib/python3.11/site-packages/ChatGPTWeb/load.py
+COPY ChatGPTWeb/api.py /usr/local/lib/python3.11/site-packages/ChatGPTWeb/api.py
+COPY ChatGPTWeb/load.js /usr/local/lib/python3.11/site-packages/ChatGPTWeb/load.js
+COPY ChatGPTWeb/load2.js /usr/local/lib/python3.11/site-packages/ChatGPTWeb/load2.js

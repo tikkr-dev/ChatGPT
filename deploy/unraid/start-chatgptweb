@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+umask 077
+
+if [ ! -s /config/core.env ] || [ ! -s /config/sessions.json ]; then
+    echo 'Configuration missing. No browser or account connection started.'
+    exec sleep infinity
+fi
+
+if ! chatgptweb-core --env-file /config/core.env --check-config; then
+    echo 'Not configured. Configure /config/sessions.json locally, then restart. No account connection started.'
+    exec sleep infinity
+fi
+
+exec chatgptweb-core --env-file /config/core.env

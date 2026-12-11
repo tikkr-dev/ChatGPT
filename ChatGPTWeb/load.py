@@ -1,19 +1,14 @@
-from httpx import AsyncClient
-import os
 from pathlib import Path
 
-async def load_js(httpx_proxy,local_js:bool = False) -> tuple[str,str]:
-    if local_js:
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        js = os.path.join(current_dir, 'load.js')
-        js2 = os.path.join(current_dir, 'load2.js')
-        return Path(js).read_text(),Path(js2).read_text()
-    else:
-        async with AsyncClient(proxy=httpx_proxy,verify=False) as client:
-            try:
-                res = await client.get(url="https://raw.githubusercontent.com/nek0us/ChatGPT/main/ChatGPTWeb/load.js")
-                res2 = await client.get(url="https://raw.githubusercontent.com/nek0us/ChatGPT/main/ChatGPTWeb/load2.js")
-            except Exception as e:
-                print(e)
-        return res.text,res2.text
 
+async def load_js(httpx_proxy, local_js: bool = False) -> tuple[str, str]:
+    """Load only the JavaScript shipped with this installed package.
+
+    Keep the existing arguments for callers; neither enables network loading.
+    Missing bundled files fail closed instead of downloading executable code.
+    """
+    package_dir = Path(__file__).resolve().parent
+    return (
+        (package_dir / "load.js").read_text(encoding="utf-8"),
+        (package_dir / "load2.js").read_text(encoding="utf-8"),
+    )
