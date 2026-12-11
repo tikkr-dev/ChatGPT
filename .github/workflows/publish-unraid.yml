@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, fix/unraid-hardened-deploy]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,18 @@ jobs:
           docker run --rm --network none \
             -v "$PWD/tests/test_local_resources.py:/tmp/test_local_resources.py:ro" \
             --entrypoint python chatgptweb-ci /tmp/test_local_resources.py
+      - name: Publish candidate for Unraid runtime testing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/unraid-hardened-deploy'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -eu
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker tag chatgptweb-ci "$IMAGE:unraid-candidate-$GITHUB_SHA"
+          docker push "$IMAGE:unraid-candidate-$GITHUB_SHA"
       - name: Test headless Firefox with isolated writable home
         run: |
           docker run --rm --init --network none --shm-size=256m \
